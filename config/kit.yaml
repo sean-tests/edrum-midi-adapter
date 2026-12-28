@@ -4,22 +4,20 @@ devices:
   DruML B: DruML S1-14-REPLACE_B
   eDRUMin: eDRUMin BLACK
 pads:
-  - {id: Crash L, source: eDRUMin, channel: 10, note: 49, x: 174, y: 90, r: 100, cymbal: true}
-  - {id: Crash R, source: eDRUMin, channel: 10, note: 57, x: 475, y: 76, r: 95, cymbal: true}
-  - {id: Kick, source: eDRUMin, channel: 10, note: 36, x: 365, y: 254, r: 100, cymbal: false}
-  - {id: Tom 1, source: eDRUMin, channel: 10, note: 48, x: 274, y: 162, r: 69, cymbal: false}
-  - {id: Tom 2, source: eDRUMin, channel: 10, note: 45, x: 424, y: 157, r: 74, cymbal: false}
-  - {id: Hi-hat, source: eDRUMin, channel: 10, note: 42, x: 116, y: 260, r: 86, cymbal: true}
-  - {id: Ride, source: DruML B, channel: 10, note: 51, x: 591, y: 197, r: 110, cymbal: true}
-  - {id: Floor, source: eDRUMin, channel: 10, note: 41, x: 557, y: 348, r: 91, cymbal: false}
-  - {id: Snare, source: DruML A, channel: 10, note: 38, x: 257, y: 348, r: 99, cymbal: false}
+  - {id: Kick, source: eDRUMin, channel: 10, note: 36, x: 369, y: 201, r: 105, cymbal: false}
+  - {id: Crash L, source: eDRUMin, channel: 10, note: 49, x: 130, y: 107, r: 96, cymbal: true}
+  - {id: Crash R, source: eDRUMin, channel: 10, note: 57, x: 622, y: 109, r: 98, cymbal: true}
+  - {id: Rack tom, source: eDRUMin, channel: 10, note: 48, x: 280, y: 135, r: 78, cymbal: false}
+  - {id: Hi-hat, source: eDRUMin, channel: 10, note: 42, x: 112, y: 273, r: 83, cymbal: true}
+  - {id: Ride, source: eDRUMin, channel: 10, note: 51, x: 469, y: 139, r: 113, cymbal: true}
+  - {id: Floor, source: DruML B, channel: 10, note: 41, x: 566, y: 311, r: 102, cymbal: false}
+  - {id: Snare, source: DruML A, channel: 10, note: 38, x: 269, y: 317, r: 99, cymbal: false}
 profiles:
   SD3 example:
     Snare: {note: 38, blend: {cc: 16, start: 60, end: 127, note: 40}}
-    Ride: {note: 51, blend: {cc: 16, start: 0, end: 127, note: 59}}
+    Ride: {note: 53, blend: {cc: 16, start: 0, middle: {at: 64, note: 51}, end: 127, note: 59}}
     Kick: {note: 36}
-    Tom 1: {note: 48}
-    Tom 2: {note: 45}
+    Rack tom: {note: 48}
     Floor: {note: 41}
     Hi-hat: {note: 42}
     Crash L: {note: 49}
@@ -28,8 +26,7 @@ profiles:
     Snare: {note: 38}
     Ride: {note: 51}
     Kick: {note: 36}
-    Tom 1: {note: 48}
-    Tom 2: {note: 45}
+    Rack tom: {note: 48}
     Floor: {note: 41}
     Hi-hat: {note: 42}
     Crash L: {note: 49}

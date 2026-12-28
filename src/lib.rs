@@ -37,6 +37,73 @@ pub struct Blend {
     pub start: u8,
     pub end: u8,
     pub note: u8,
+    #[serde(default)]
+    pub curve: Curve,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub middle: Option<Middle>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Middle {
+    pub note: u8,
+    pub at: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Curve {
+    #[default]
+    Smoothstep,
+    EqualPower,
+}
+
+impl Rule {
+    pub fn velocities(&self, cc_value: u8, velocity: u8) -> [u8; 2] {
+        let [(_, first), (_, second)] = self.hits(cc_value, velocity);
+        [first, second]
+    }
+
+    pub fn hits(&self, cc_value: u8, velocity: u8) -> [(u8, u8); 2] {
+        let Some(blend) = &self.blend else {
+            return [(self.note, velocity), (0, 0)];
+        };
+        let ((start, first_note), (end, second_note)) = match &blend.middle {
+            Some(middle) if cc_value < middle.at => {
+                ((blend.start, self.note), (middle.at, middle.note))
+            }
+            Some(middle) => ((middle.at, middle.note), (blend.end, blend.note)),
+            None => ((blend.start, self.note), (blend.end, blend.note)),
+        };
+        let [first, second] = blend.curve.velocities(start, end, cc_value, velocity);
+        [(first_note, first), (second_note, second)]
+    }
+}
+
+impl Curve {
+    fn velocities(self, start: u8, end: u8, cc_value: u8, velocity: u8) -> [u8; 2] {
+        if cc_value <= start {
+            return [velocity, 0];
+        }
+        if cc_value >= end {
+            return [0, velocity];
+        }
+        let t = f64::from(cc_value - start) / f64::from(end - start);
+        let amplitude = f64::from(velocity);
+        match self {
+            Curve::Smoothstep => {
+                let secondary = (amplitude * t * t * (3.0 - 2.0 * t)).round() as u8;
+                [velocity - secondary, secondary]
+            }
+            Curve::EqualPower => {
+                let (secondary, primary) = (t * std::f64::consts::FRAC_PI_2).sin_cos();
+                [
+                    (amplitude * primary).round() as u8,
+                    (amplitude * secondary).round() as u8,
+                ]
+            }
+        }
+    }
 }
 
 impl Config {
@@ -102,6 +169,18 @@ impl Config {
                     {
                         return Err(format!("Invalid blend in profile {profile:?}, pad {id:?}"));
                     }
+                    if let Some(middle) = &blend.middle {
+                        if middle.note > 127
+                            || middle.note == rule.note
+                            || middle.note == blend.note
+                            || middle.at <= blend.start
+                            || middle.at >= blend.end
+                        {
+                            return Err(format!(
+                                "Invalid middle blend zone in profile {profile:?}, pad {id:?}"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -120,7 +199,50 @@ struct InputChannel {
 
 struct Route {
     rule: Rule,
-    sounding: [Option<u8>; 2],
+    sounding: Sounding,
+}
+
+#[derive(Default)]
+struct Sounding([Option<u8>; 2]);
+
+impl Sounding {
+    fn start(
+        &mut self,
+        channel: u8,
+        outputs: &mut [OutputNote; VALUES],
+        hits: [(u8, u8); 2],
+        send: &mut impl FnMut([u8; 3]),
+    ) {
+        for (slot, (note, velocity)) in self.0.iter_mut().zip(hits) {
+            if velocity > 0 {
+                let output = &mut outputs[usize::from(note)];
+                // Another pad may hold this output across arbitrarily many hits.
+                if output.pending_note_ons == MAX_PENDING_NOTE_ONS {
+                    output.release([0x80 | channel, note, 0], send);
+                }
+                output.owners += 1;
+                output.pending_note_ons += 1;
+                *slot = Some(note);
+                send([0x90 | channel, note, velocity]);
+            }
+        }
+    }
+
+    fn stop(
+        &mut self,
+        channel: u8,
+        outputs: &mut [OutputNote; VALUES],
+        velocity: u8,
+        send: &mut impl FnMut([u8; 3]),
+    ) {
+        for note in self.0.iter_mut().filter_map(Option::take) {
+            let output = &mut outputs[usize::from(note)];
+            output.owners -= 1;
+            if output.owners == 0 {
+                output.release([0x80 | channel, note, velocity], send);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -141,6 +263,7 @@ impl OutputNote {
 pub struct Engine {
     sources: BTreeMap<String, [InputChannel; CHANNELS]>,
     outputs: [[OutputNote; VALUES]; CHANNELS],
+    audition: Option<(u8, Sounding)>,
 }
 
 impl Engine {
@@ -169,7 +292,7 @@ impl Engine {
                     pad.note,
                     Route {
                         rule: rule.clone(),
-                        sounding: [None; 2],
+                        sounding: Sounding::default(),
                     },
                 );
             }
@@ -177,7 +300,18 @@ impl Engine {
         Ok(Self {
             sources,
             outputs: [[OutputNote::default(); VALUES]; CHANNELS],
+            audition: None,
         })
+    }
+
+    pub fn copy_controllers_from(&mut self, previous: &Engine) {
+        for (source, channels) in &mut self.sources {
+            if let Some(previous_channels) = previous.sources.get(source) {
+                for (channel, previous_channel) in channels.iter_mut().zip(previous_channels) {
+                    channel.cc = previous_channel.cc;
+                }
+            }
+        }
     }
 
     pub fn process(&mut self, source: &str, msg: &[u8], mut send: impl FnMut([u8; 3])) {
@@ -198,44 +332,65 @@ impl Engine {
                 };
                 let outputs = &mut self.outputs[usize::from(channel)];
                 let release_velocity = if status & 0xf0 == 0x80 { value } else { 0 };
-                for note in route.sounding.iter_mut().filter_map(Option::take) {
-                    let output = &mut outputs[usize::from(note)];
-                    output.owners -= 1;
-                    if output.owners == 0 {
-                        output.release([0x80 | channel, note, release_velocity], &mut send);
-                    }
-                }
+                route
+                    .sounding
+                    .stop(channel, outputs, release_velocity, &mut send);
                 if status & 0xf0 != 0x90 || value == 0 {
                     return;
                 }
 
-                let mut hits = [(route.rule.note, value), (0, 0)];
-                if let Some(blend) = &route.rule.blend {
-                    let cc = input.cc[usize::from(blend.cc)];
-                    let t = f64::from(cc.saturating_sub(blend.start))
-                        / f64::from(blend.end - blend.start);
-                    let t = t.min(1.0);
-                    let secondary = (f64::from(value) * t * t * (3.0 - 2.0 * t)).round() as u8;
-                    hits = [
-                        (route.rule.note, value - secondary),
-                        (blend.note, secondary),
-                    ];
-                }
-                for (slot, (note, velocity)) in route.sounding.iter_mut().zip(hits) {
-                    if velocity > 0 {
-                        let output = &mut outputs[usize::from(note)];
-                        // Another pad may hold this output across arbitrarily many hits.
-                        if output.pending_note_ons == MAX_PENDING_NOTE_ONS {
-                            output.release([0x80 | channel, note, 0], &mut send);
-                        }
-                        output.owners += 1;
-                        output.pending_note_ons += 1;
-                        *slot = Some(note);
-                        send([0x90 | channel, note, velocity]);
-                    }
-                }
+                let cc_value = route
+                    .rule
+                    .blend
+                    .as_ref()
+                    .map_or(0, |blend| input.cc[usize::from(blend.cc)]);
+                route.sounding.start(
+                    channel,
+                    outputs,
+                    route.rule.hits(cc_value, value),
+                    &mut send,
+                );
             }
             _ => {}
+        }
+    }
+
+    pub fn begin_audition(
+        &mut self,
+        channel: u8,
+        rule: &Rule,
+        position: u8,
+        mut send: impl FnMut([u8; 3]),
+    ) {
+        let hits = rule.hits(position, 100);
+        if !(1..=16).contains(&channel)
+            || position > 127
+            || hits
+                .iter()
+                .any(|&(note, velocity)| note > 127 && velocity > 0)
+        {
+            return;
+        }
+        self.end_audition(&mut send);
+        let channel = channel - 1;
+        let mut sounding = Sounding::default();
+        sounding.start(
+            channel,
+            &mut self.outputs[usize::from(channel)],
+            hits,
+            &mut send,
+        );
+        self.audition = Some((channel, sounding));
+    }
+
+    pub fn end_audition(&mut self, mut send: impl FnMut([u8; 3])) {
+        if let Some((channel, mut sounding)) = self.audition.take() {
+            sounding.stop(
+                channel,
+                &mut self.outputs[usize::from(channel)],
+                0,
+                &mut send,
+            );
         }
     }
 
@@ -249,9 +404,10 @@ impl Engine {
         for channels in self.sources.values_mut() {
             for input in channels {
                 for route in input.pads.values_mut() {
-                    route.sounding = [None; 2];
+                    route.sounding = Sounding::default();
                 }
             }
         }
+        self.audition = None;
     }
 }

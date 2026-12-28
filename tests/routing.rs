@@ -1,4 +1,4 @@
-use edrum_midi_adapter::{Blend, Config, Engine, Pad, Rule};
+use edrum_midi_adapter::{Blend, Config, Curve, Engine, Middle, Pad, Rule};
 
 fn config() -> Config {
     Config {
@@ -41,6 +41,8 @@ fn config() -> Config {
                             start: 20,
                             end: 100,
                             note: 61,
+                            curve: Curve::Smoothstep,
+                            middle: None,
                         }),
                     },
                 ),
@@ -115,6 +117,63 @@ fn only_matching_source_channel_and_cc_affect_the_blend() {
 }
 
 #[test]
+fn blend_curves_differ_in_the_middle_and_clamp_at_both_ends() {
+    let config = config();
+    let smoothstep = &config.profiles["practice"]["ride"];
+    let mut equal_power = smoothstep.clone();
+    equal_power.blend.as_mut().unwrap().curve = Curve::EqualPower;
+
+    assert_eq!(smoothstep.velocities(60, 100), [50, 50]);
+    assert_eq!(equal_power.velocities(60, 100), [71, 71]);
+
+    for rule in [smoothstep, &equal_power] {
+        for cc in [0, 20] {
+            assert_eq!(rule.velocities(cc, 127), [127, 0]);
+        }
+        for cc in [100, 127] {
+            assert_eq!(rule.velocities(cc, 127), [0, 127]);
+        }
+        assert_eq!(rule.velocities(60, 0), [0, 0]);
+    }
+}
+
+#[test]
+fn three_zone_blends_use_adjacent_notes_on_both_sides_of_the_middle() {
+    let mut config = config();
+    let blend = config
+        .profiles
+        .get_mut("practice")
+        .unwrap()
+        .get_mut("ride")
+        .unwrap()
+        .blend
+        .as_mut()
+        .unwrap();
+    blend.middle = Some(Middle { note: 62, at: 50 });
+    let mut engine = Engine::new(&config).unwrap();
+
+    for (position, expected) in [
+        (20, vec![[0x99, 60, 100]]),
+        (35, vec![[0x99, 60, 50], [0x99, 62, 50]]),
+        (50, vec![[0x99, 62, 100]]),
+        (75, vec![[0x99, 61, 50], [0x99, 62, 50]]),
+        (100, vec![[0x99, 61, 100]]),
+    ] {
+        assert!(process(&mut engine, "kit", &[0xb9, 4, position]).is_empty());
+        let mut hits = process(&mut engine, "kit", &[0x99, 51, 100]);
+        hits.sort_by_key(|event| event[1]);
+        assert_eq!(hits, expected);
+
+        process(&mut engine, "kit", &[0xb9, 4, 127 - position]);
+        let notes: Vec<_> = expected.iter().map(|event| event[1]).collect();
+        assert_eq!(
+            released_notes(process(&mut engine, "kit", &[0x89, 51, 0])),
+            notes
+        );
+    }
+}
+
+#[test]
 fn release_uses_the_original_hit_even_after_the_controller_moves() {
     let mut engine = Engine::new(&config()).unwrap();
 
@@ -160,6 +219,31 @@ fn releasing_one_pad_keeps_a_shared_output_note_live() {
 }
 
 #[test]
+fn ending_audition_releases_only_notes_without_live_owners() {
+    let config = config();
+    let rule = &config.profiles["practice"]["ride"];
+    let mut engine = Engine::new(&config).unwrap();
+    assert_eq!(
+        process(&mut engine, "aux", &[0x99, 51, 100]),
+        [[0x99, 60, 100]]
+    );
+
+    let mut events = Vec::new();
+    engine.begin_audition(10, rule, 60, |event| events.push(event));
+    events.sort_by_key(|event| event[1]);
+    assert_eq!(events, [[0x99, 60, 50], [0x99, 61, 50]]);
+
+    events.clear();
+    engine.end_audition(|event| events.push(event));
+    assert_eq!(released_notes(events), [61]);
+    engine.end_audition(|event| panic!("second audition release emitted {event:?}"));
+    assert_eq!(
+        released_notes(process(&mut engine, "aux", &[0x89, 51, 0])),
+        [60, 60]
+    );
+}
+
+#[test]
 fn retrigger_retires_old_articulations_and_flush_releases_remaining_ones() {
     let mut engine = Engine::new(&config()).unwrap();
 
@@ -181,6 +265,43 @@ fn retrigger_retires_old_articulations_and_flush_releases_remaining_ones() {
     assert_eq!(released_notes(flushed), [60, 60, 61]);
     engine.flush(|event| panic!("second flush emitted {event:?}"));
     assert!(process(&mut engine, "kit", &[0x89, 51, 0]).is_empty());
+}
+
+#[test]
+fn changing_profiles_keeps_held_controllers_without_carrying_old_notes() {
+    let mut config = config();
+    let mut previous = Engine::new(&config).unwrap();
+    process(&mut previous, "kit", &[0xb9, 4, 100]);
+    assert_eq!(
+        process(&mut previous, "kit", &[0x99, 51, 100]),
+        [[0x99, 61, 100]]
+    );
+
+    let mut alternate = config.profiles["practice"].clone();
+    alternate
+        .get_mut("ride")
+        .unwrap()
+        .blend
+        .as_mut()
+        .unwrap()
+        .note = 71;
+    config.profiles.insert("alternate".into(), alternate);
+    config.active = "alternate".into();
+    let mut next = Engine::new(&config).unwrap();
+    next.copy_controllers_from(&previous);
+
+    let mut flushed = Vec::new();
+    previous.flush(|event| flushed.push(event));
+    assert_eq!(released_notes(flushed), [61]);
+    assert!(process(&mut next, "kit", &[0x89, 51, 0]).is_empty());
+    assert_eq!(
+        process(&mut next, "kit", &[0x99, 51, 100]),
+        [[0x99, 71, 100]]
+    );
+    assert_eq!(
+        released_notes(process(&mut next, "kit", &[0x89, 51, 0])),
+        [71]
+    );
 }
 
 #[test]

@@ -1,0 +1,252 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>eDrum MIDI Adapter</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111516;color:#eef2ed;font:15px system-ui,sans-serif;color-scheme:dark}
+header,main,footer{max-width:1280px;margin:auto}header,.row,footer{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header{padding:20px 28px;border-bottom:1px solid #354041}h1{font-size:21px;margin:0 auto 0 0}h2{font-size:30px;margin:10px 0 3px}
+strong,small,output{color:#9ce7bb}small{letter-spacing:2px;font-weight:600}
+main{display:grid;grid-template-columns:minmax(0,1fr) 380px}section{padding:30px;background:radial-gradient(#303737 1px,transparent 1px) 0 0/24px 24px}
+aside{padding:22px;background:#1a2021}label,p,footer{color:#b4bfba}p{margin:5px 0 12px}
+button,select,input{font:inherit;border:1px solid #3e4a4b;border-radius:7px;background:#283031;color:white;padding:9px;accent-color:#9ce7bb}
+button,select,input[type=range],g{cursor:pointer}button:hover,g[role=button]:hover{filter:brightness(1.25)}
+button:focus-visible,g:focus-visible{outline:2px solid white}input[type=number]{display:block;width:76px;margin:6px 0}
+input[type=range],svg{display:block;width:100%;margin:10px 0}input[type=range]{padding:0}
+#save{background:#9ce7bb;color:#11251e;width:100%;font-weight:700;margin-top:20px;padding:13px}
+#graph{background:#101515;border-radius:8px}#status{min-height:24px;margin:10px 0;color:#efc987}
+.row{justify-content:space-between}footer{padding:20px 28px}#devices{line-height:2}
+[hidden]{display:none!important}#values{font-variant-numeric:tabular-nums}fieldset{padding:0;border:0;min-width:0}
+@media(max-width:850px){main{display:block}section,aside{padding:18px}header{padding:16px}h1{width:100%}}
+#audition{width:100%}button:disabled{opacity:.5;cursor:default}
+@media(min-width:851px) and (max-height:950px){
+ header{padding:10px 24px}aside{padding:12px 20px}h2{font-size:24px;margin:4px 0}p{margin:3px 0 6px}
+ input[type=number],select,button{padding:5px 8px;margin:2px 0}#graph{height:84px;margin:6px 0}
+ #save{margin-top:8px;padding:9px}#status{margin:3px 0}input[type=range]{margin:5px 0}
+}
+</style>
+<header><h1><strong>∿</strong> eDrum MIDI Adapter</h1>
+<label>VST map　<select id="maps"></select></label><button id="copy">Duplicate</button><strong id="live">Connecting…</strong></header>
+<main><section><div class="row"><b>Walnut maple</b><span>Throne view</span></div>
+<svg id="kit" viewBox="0 0 740 460" aria-label="Select a pad"></svg>
+<small>INPUTS AT STARTUP</small><div id="devices"></div></section>
+<aside><small>OUTPUT MAPPING</small><h2 id="pad"></h2><p id="source"></p>
+<fieldset id="editor"><div class="row"><label>Primary note<input id="primary" type="number" min="0" max="127" required></label>
+<label><input type="checkbox" id="blend"> Position blend</label></div>
+<div id="details"><div class="row">
+<label>CC<input id="cc" type="number" min="0" max="127" required></label>
+<label>Start<input id="start" type="number" min="0" max="127" required></label>
+<label>End<input id="end" type="number" min="0" max="127" required></label></div>
+<div class="row"><label>Secondary note<input id="secondary" type="number" min="0" max="127" required></label><label>Curve<br><select id="curve"><option value="smoothstep">Smoothstep</option><option value="equal_power">Equal power</option></select></label></div>
+<label><input type="checkbox" id="three"> Three zones</label>
+<div id="middleRow" class="row"><label>Middle note<input type="number" min="0" max="127" id="middle"></label><label>Middle CC value<input id="at" type="number" min="1" max="126"></label></div>
+<svg id="graph" preserveAspectRatio="none" viewBox="0 0 320 116"></svg>
+<label>Test position　<output id="pos"></output><input type="range" id="slider" min="0" max="127" value="94"></label>
+<div id="values" class="row"></div><p>Preview · velocity 100</p></div><button id="audition" type="button">▶ Send test hit to MIDI output</button></fieldset>
+<button id="save">Save &amp; activate map</button><div role="status" id="status"></div></aside></main>
+<footer>Active map <strong id="active"></strong> → eDrum MIDI Adapter</footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), mint='#9ce7bb', amber='#f4bc77';
+let config,revision,pad,dirty=false;
+function element(parent,tag,attributes,text){
+ const e=document.createElementNS('http://www.w3.org/2000/svg',tag);
+ for(const [k,v] of Object.entries(attributes))e.setAttribute(k,v);
+ if(text!==undefined)e.textContent=text;
+ parent.append(e);return e;
+}
+function draw(){
+ $('kit').innerHTML=`<defs>
+ <linearGradient id="chrome" x2=".25" y2="1"><stop stop-color="#edf1f4"/><stop offset=".19" stop-color="#555e63"/><stop offset=".4" stop-color="#e3e9ee"/><stop offset=".61" stop-color="#59656b"/><stop offset=".86" stop-color="#bdc7ce"/><stop offset="1" stop-color="#343b40"/></linearGradient>
+ <linearGradient id="shell">
+  <stop stop-color="#261510"/><stop offset=".08" stop-color="#4e281b"/><stop offset=".18" stop-color="#85523b"/>
+  <stop offset=".24" stop-color="#ab7653"/><stop offset=".34" stop-color="#74402b"/><stop offset=".58" stop-color="#482619"/>
+  <stop offset=".77" stop-color="#63321e"/><stop offset=".89" stop-color="#945e40"/><stop offset="1" stop-color="#30190f"/>
+ </linearGradient>
+ <pattern id="grain" width="130" height="19" patternUnits="userSpaceOnUse">
+  <path d="M-3 3Q19 2 33 3T77 4T133 3M-3 7Q12 8 25 6T57 7T95 7T133 7M-3 14Q15 11 31 13T68 15T94 12T133 14M-3 17Q19 19 46 17T105 17T133 17" fill="none" stroke="#49240b" stroke-width=".9" opacity=".38"/>
+  <path d="M-3 5Q22 3 45 6T96 5T133 5M-3 10Q29 14 60 10T133 10" fill="none" stroke="#fff2bd" stroke-width="1.1" opacity=".4"/>
+ </pattern>
+<linearGradient id="hoop" x2=".2" y2="1"><stop stop-color="#f3d59e"/><stop offset=".2" stop-color="#d9ab72"/><stop offset=".55" stop-color="#ffdfa7"/><stop offset=".82" stop-color="#d8a467"/><stop offset="1" stop-color="#ffdda0"/></linearGradient>
+ <radialGradient id="skin" cx=".44" cy=".4" r=".6"><stop stop-color="#e4e1d8"/><stop offset=".6" stop-color="#c4c4bd"/><stop offset=".84" stop-color="#b5b5ad"/><stop offset=".95" stop-color="#8a8e8d"/><stop offset="1" stop-color="#454a4a"/></radialGradient>
+ <radialGradient id="gold"><stop stop-color="#49351e"/><stop offset=".19" stop-color="#735028"/><stop offset=".23" stop-color="#cb9851"/><stop offset=".73" stop-color="#b28240"/><stop offset="1" stop-color="#e6be72"/></radialGradient>
+ <linearGradient id="bell" x2=".9" y2=".35"><stop stop-color="#64451f"/><stop offset=".42" stop-color="#f4db97"/><stop offset=".68" stop-color="#b88944"/><stop offset="1" stop-color="#53381c"/></linearGradient>
+ <pattern id="weave" width="3" height="3" patternUnits="userSpaceOnUse"><path d="M0 0H3 M0 0V3" stroke="#303437" opacity=".12" stroke-width=".65"/></pattern>
+ </defs>`;
+ const rail=(parent,d,width=6)=>{
+  element(parent,'path',{d,stroke:'#070909','stroke-width':width+3,fill:'none','stroke-linecap':'round'});
+  element(parent,'path',{d,stroke:'#697276','stroke-width':width,fill:'none','stroke-linecap':'round'});
+  element(parent,'path',{d,stroke:'#d9e1e2','stroke-width':width*.26,fill:'none'});
+ };
+ for(const p of config.pads){
+  if(p.cymbal){
+   const base=element($('kit'),'g',{transform:'translate('+p.x+' '+p.y+')',opacity:'.68'});
+   const h=p.r*.86;
+   rail(base,'M0 0V'+h);
+   for(const dx of [-1,1])rail(base,'M0 '+h+'l'+(dx*p.r*.51)+' '+p.r*.31,4);
+   element(base,'circle',{cy:h,r:6,fill:'url(#chrome)'});
+  }
+  if(p.id==='Kick'||p.id==='Hi-hat'){
+   const x=p.id==='Kick'?p.x:p.x+34,y=p.y+p.r*.65;
+   const pedal=element($('kit'),'g',{transform:'translate('+x+' '+y+') rotate('+(p.id==='Kick'?9:-20)+')'});
+   rail(pedal,'M0 -25V20',9);
+   element(pedal,'path',{d:'M-18 13Q0 3 18 13L12 88Q0 101 -12 88Z',fill:'url(#chrome)',stroke:'#161a1c','stroke-width':3});
+   element(pedal,'path',{d:'M-13 18Q0 12 13 18L8 82H-8Z',fill:'#242829'});
+   for(let i=0;i<7;i++)element(pedal,'path',{d:'M-7 '+(i*8+25)+'h14',stroke:'#80878a','stroke-width':2});
+  }
+ }
+
+ for(const p of config.pads){
+  const selected=p===pad,c=p.cymbal,r=p.r;
+  const g=element($('kit'),'g',{transform:'translate('+p.x+' '+p.y+')',tabindex:0,role:'button','aria-label':p.id,'aria-pressed':selected});
+  const top=element(g,'g',{transform:'scale(1 .73)'});
+  const circle=(f,fill,stroke='none',width=1,y=0,opacity=1)=>element(top,'circle',{r:r*f,cy:y,fill,stroke,'stroke-width':width,opacity});
+  circle(1.02,'#000','none',1,c?9:28,.4);
+  if(p.id==='Kick'){
+   const bass=element(top,'g',{transform:'scale('+r/105+')'});
+   for(const fill of ['url(#shell)','url(#grain)'])element(bass,'rect',{x:-102,y:-123,width:204,height:157,rx:12,fill});
+   for(const y of [-120,25])element(bass,'rect',{x:-105,y,width:210,height:13,rx:4,fill:'url(#hoop)',stroke:'#75492b'});
+   for(const x of [-91,-65,0,65,91])for(const y of [-110,-19])rail(bass,'M'+x+' '+y+'v45',4);
+   element(bass,'ellipse',{cy:36,rx:102,ry:60,fill:'url(#skin)',stroke:'url(#hoop)','stroke-width':10});
+   element(bass,'ellipse',{cy:36,rx:95,ry:54,fill:'url(#weave)',stroke:'#875536','stroke-width':2});
+   rail(bass,'M5 105L0 54',4);
+   element(bass,'rect',{x:-11,y:43,width:22,height:19,rx:5,fill:'#272727',stroke:'#8d8c83'});
+  }else if(c){
+   circle(1,'#533a1c','#866330',2,4);
+   circle(1,'url(#gold)','#ffda8d',1);
+   for(let i=0;i<96;i++){
+    const a=i*Math.PI/48,b=(i+1.1)*Math.PI/48,v=Math.sin(a*3+.6)*.22+Math.cos(a*5)*.13;
+    element(top,'path',{d:'M0 0L'+[r*Math.cos(a),r*Math.sin(a)]+' '+[r*Math.cos(b),r*Math.sin(b)]+'Z',fill:v>0?'#fff4b7':'#24170b',opacity:Math.abs(v)});
+   }
+   for(let i=22;i<99;i+=2)circle(i/100,'none',i%6?'#59340a':'#fff3b8',.65,0,.32);
+   circle(.21,'url(#bell)','#7a552e',1,-3);
+   circle(.076,'#292623','#554332',1,-6);
+   circle(.034,'url(#chrome)','#141617',1,-8);
+  }else{
+   const depth=r*(p.id==='Snare' ? .32 : p.id==='Floor' ? .50 : .48);
+   const wall='M'+(-r)+' 0a'+r+' '+r+' 0 0 0 '+(2*r)+' 0v'+depth+'a'+r+' '+r+' 0 0 1 '+(-2*r)+' 0Z';
+   element(top,'path',{d:wall,fill:'url(#shell)',stroke:'url(#hoop)','stroke-width':7});
+   element(top,'path',{d:wall,fill:'url(#grain)'});
+   for(let i=0;i<6;i++){
+    const a=(i+.5)*Math.PI/6;
+    const lug=element(top,'g',{transform:'translate('+r*.975*Math.cos(a)+' '+r*.986*Math.sin(a)+')'});
+    element(lug,'rect',{x:-2,y:0,width:4,height:depth,rx:2,fill:'url(#chrome)',stroke:'#3a3532','stroke-width':.6});
+    for(const y of [4,depth-14])element(lug,'rect',{x:-4,y,width:8,height:12,rx:3,fill:'url(#chrome)',stroke:'#4f4f4f','stroke-width':.8});
+   }
+   const badge=element(top,'g',{transform:'translate(0 '+(r+depth*.51)+')'});
+   element(badge,'rect',{x:-14,y:-7,width:28,height:14,rx:4,fill:'#251e16',stroke:'#e0c292'});
+   element(badge,'text',{'text-anchor':'middle',y:3,fill:'#edcf9c','font-size':8,'letter-spacing':1,'font-weight':700},'MAPLE');
+   circle(1,'url(#hoop)','#684627',2);circle(.97,'none','#fff0c1',1);circle(.92,'none','#ac7945',2);
+   circle(.885,'url(#skin)','#414546',3);
+   circle(.87,'url(#weave)');
+   circle(.82,'none','#f6f5ea',.8,0,.6);
+   for(let i=0;i<10;i++){
+    const bolt=element(top,'g',{transform:'rotate('+i*36+') translate(0 '+(-r*.966)+')'});
+    element(bolt,'rect',{x:-4,y:-5,width:8,height:10,rx:2,fill:'url(#chrome)',stroke:'#363d40'});
+    element(bolt,'circle',{r:2.1,fill:'#33383c'});
+   }
+  }
+  if(selected){circle(1.065,'none',mint,3);circle(1.105,'none',mint,1,0,.45)}
+  const w=Math.min(r*1.65,p.id.length*8+28),y=c?r*.36:p.id==='Kick'?15:0;
+  element(g,'rect',{x:-w/2,y:y-13,rx:7,width:w,height:26,fill:selected?mint:'#141a1ce8'});
+  element(g,'text',{'text-anchor':'middle',y:y+5,fill:selected?'#11251e':'white','font-size':Math.min(14,(w-6)*1.55/p.id.length),'font-weight':650},p.id);
+  g.onclick=()=>{pad=p;render()};
+  g.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();g.onclick()}};
+ }
+}
+const current=()=>config.profiles[$('maps').value];
+function render(){
+ draw();const rule=Object.hasOwn(current(),pad.id)?current()[pad.id]:null,b=rule?.blend;
+ $('pad').textContent=pad.id;$('source').textContent=pad.source+' · Ch '+pad.channel+' · Note '+pad.note+(rule?'':' · Unmapped');
+ $('primary').value=rule?.note??pad.note;$('blend').checked=!!b;
+ $('three').checked=!!b?.middle;$('middle').value=b?.middle?.note??Math.min(127,pad.note+1);$('at').value=b?.middle?.at??64;
+ $('curve').value=b?.curve??'smoothstep';$('cc').value=b?.cc??16;$('start').value=b?.start??(pad.cymbal?0:60);$('end').value=b?.end??127;
+ $('secondary').value=b?.note??Math.min(127,pad.note+2);
+ $('audition').disabled=!rule;$('details').hidden=!b;preview();
+}
+function preview(){
+ const start=+$('start').value,end=+$('end').value,x=+$('slider').value,mid=+$('at').value,three=$('three').checked;
+ $('middleRow').hidden=!three;
+ $('graph').replaceChildren();$('pos').value=x;$('values').replaceChildren();
+ if(start>=end||end>127||start<0||three&&!(start<mid&&mid<end))return;
+ const eq=$('curve').value==='equal_power';
+ const levels=i=>{
+  const left=three&&i<mid,lo=three&&!left?mid:start,hi=left?mid:end;
+  const t=Math.max(0,Math.min(1,(i-lo)/(hi-lo)));
+  const v=Math.round(100*t*t*(3-2*t));
+  const pair=eq?[Math.round(100*Math.cos(t*Math.PI/2)),Math.round(100*Math.sin(t*Math.PI/2))]:[100-v,v];
+  return three?(left?[...pair,0]:[0,...pair]):pair;
+ };
+ const ids=three?['primary','middle','secondary']:['primary','secondary'];
+ const names=three&&pad.cymbal?['Bell','Bow','Edge']:ids.map(id=>'Note '+$(id).value);
+ ids.forEach((id,j)=>{
+  const color=id==='primary'?mint:id==='middle'?'#92bbff':amber;
+  const points=Array.from({length:128},(_,i)=>[10+300*i/127,106-.96*levels(i)[j]].join(',')).join(' ');
+  element($('graph'),'polyline',{points,stroke:color,'stroke-width':2.5,fill:'none'});
+  const label=document.createElement('b');label.style.color=color;label.textContent=names[j]+' · '+levels(x)[j];
+  $('values').append(label);
+ });
+ element($('graph'),'line',{x1:10+300*x/127,x2:10+300*x/127,y1:4,y2:112,stroke:'white','stroke-dasharray':'4 4'});
+}
+function changed(){
+ dirty=true;$('status').textContent='Unsaved changes';
+}
+$('slider').oninput=preview;
+$('editor').oninput=e=>{
+ if(e.target===$('slider'))return;
+ const rule={note:$('primary').valueAsNumber};
+ $('details').hidden=!$('blend').checked;
+ if($('blend').checked)rule.blend={curve:$('curve').value,cc:$('cc').valueAsNumber,start:$('start').valueAsNumber,end:$('end').valueAsNumber,note:$('secondary').valueAsNumber};
+ if(rule.blend&&$('three').checked)rule.blend.middle={note:$('middle').valueAsNumber,at:$('at').valueAsNumber};
+ $('audition').disabled=false;
+ Object.defineProperty(current(),pad.id,{value:rule,writable:true,enumerable:true,configurable:true});
+ $('source').textContent=pad.source+' · Ch '+pad.channel+' · Note '+pad.note;
+ changed();preview();
+};
+$('maps').onchange=()=>{render();changed()};
+$('copy').onclick=()=>{
+ const n=prompt('Name the new VST map')?.trim();if(!n)return;
+ if(Object.hasOwn(config.profiles,n)){ $('status').textContent='That map already exists.';return }
+ Object.defineProperty(config.profiles,n,{value:structuredClone(current()),enumerable:true});
+ $('maps').add(new Option(n,n));$('maps').value=n;render();changed();
+};
+$('audition').onclick=async()=>{
+ const rule=current()[pad.id];
+ try{
+  const res=await fetch('/audition',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({revision,pad:pad.id,rule,position:+$('slider').value})});
+  $('status').textContent=(await res.text())+(dirty?' · unsaved':'');
+ }catch(e){$('status').textContent=e.message}
+};
+$('save').onclick=async()=>{
+ const active=$('maps').value;
+ for(const [name,map] of Object.entries(config.profiles))for(const [id,r] of Object.entries(map)){
+  const b=r.blend;
+  if(b?.middle&&(!(b.start<b.middle.at&&b.middle.at<b.end)||[b.note,r.note].includes(b.middle.note))||![r.note,...(b?.middle?[b.middle.at,b.middle.note]:[]),...(b?[b.note,b.cc,b.start,b.end]:[])].every(n=>Number.isInteger(n)&&n>=0&&n<=127)||b&&(b.start>=b.end||r.note===b.note)){
+   $('status').textContent=name+' / '+id+' — use 0–127, distinct notes and start below end.';return
+  }
+ }
+ document.querySelector('main').inert=true;$('maps').disabled=$('copy').disabled=true;
+ try{
+  const res=await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({active,revision,profiles:config.profiles})});
+  const msg=await res.text();if(!res.ok)throw Error(msg);
+  revision=Number(msg);dirty=false;$('active').textContent=active;$('status').textContent='Saved and active';
+ }catch(e){$('status').textContent=e.message}
+ finally{document.querySelector('main').inert=false;$('maps').disabled=$('copy').disabled=false}
+};
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}};
+async function load(){
+ const s=await (await fetch('/state')).json();config=s.config;revision=s.revision;
+ $('active').textContent=config.active;
+ for(const n of Object.keys(config.profiles))$('maps').add(new Option(n,n));
+ $('maps').value=config.active;
+ $('devices').textContent=Object.keys(config.devices).map(n=>(s.connected.includes(n)?'● ':'○ ')+n+(s.connected.includes(n)?'':' (missing)')).join('　　 ');
+ pad=config.pads.find(p=>p.id==='Snare')??config.pads[0];render();
+ $('live').textContent=s.failed?'MIDI output error':'● Daemon online';
+ setInterval(async()=>{try{
+  const state=await (await fetch('/state')).json();
+  $('live').textContent=state.failed?'MIDI output error':state.revision!==revision?'Map changed · reload':'● Daemon online';
+ }catch{$('live').textContent='Daemon offline'}},4000);
+}
+document.querySelector('main').inert=true;$('maps').disabled=$('copy').disabled=true;
+load().then(()=>{document.querySelector('main').inert=false;$('maps').disabled=$('copy').disabled=false}).catch(e=>{$('live').textContent='Unable to load kit';$('status').textContent=e.message});
+</script></html>
