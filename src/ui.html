@@ -24,10 +24,17 @@ input[type=range],svg{display:block;width:100%;margin:10px 0}input[type=range]{p
  input[type=number],select,button{padding:5px 8px;margin:2px 0}#graph{height:84px;margin:6px 0}
  #save{margin-top:8px;padding:9px}#status{margin:3px 0}input[type=range]{margin:5px 0}
 }
+#kit{border-radius:12px;margin:18px 0 21px}
+#view{font-size:14px;padding:6px 10px}
+.photo-pad .surface{fill:transparent;stroke:transparent;stroke-width:3}
+.photo-pad .marker{opacity:0}
+.photo-pad[aria-pressed=true] .marker,.photo-pad:hover .marker,.photo-pad:focus-visible .marker{opacity:1}
+.photo-pad:hover .surface,.photo-pad:focus-visible .surface{fill:#9ce7bb12;stroke:#c0ffdfbf}
+.photo-pad:focus-visible{outline:none}
 </style>
 <header><h1><strong>∿</strong> eDrum MIDI Adapter</h1>
 <label>VST map　<select id="maps"></select></label><button id="copy">Duplicate</button><strong id="live">Connecting…</strong></header>
-<main><section><div class="row"><b>Walnut maple</b><span>Throne view</span></div>
+<main><section><div class="row"><b>Walnut maple</b><label>Throne view　<select id="view"><option value="natural-hoops">Natural hoops</option><option value="walnut-jazz">Walnut jazz</option><option value="diagram">Diagram</option></select></label></div>
 <svg id="kit" viewBox="0 0 740 460" aria-label="Select a pad"></svg>
 <small>INPUTS AT STARTUP</small><div id="devices"></div></section>
 <aside><small>OUTPUT MAPPING</small><h2 id="pad"></h2><p id="source"></p>
@@ -55,7 +62,66 @@ function element(parent,tag,attributes,text){
  if(text!==undefined)e.textContent=text;
  parent.append(e);return e;
 }
+// Photo coordinates use the native 1536 × 1024 artboard. The diagram remains
+// available for arbitrary layouts. Map edits never change the chosen artwork.
+const studioLayout={
+ 'Kick':[369,201,105,false],'Crash L':[130,107,96,true],'Crash R':[622,109,98,true],
+ 'Rack tom':[280,135,78,false],'Hi-hat':[112,273,83,true],'Ride':[469,139,113,true],
+ 'Floor':[566,311,102,false],'Snare':[269,317,99,false]
+};
+function matchesPhoto(){
+ return config.pads.length===Object.keys(studioLayout).length && config.pads.every(p=>{
+  const expected=studioLayout[p.id];
+  return Array.isArray(expected)&&[p.x,p.y,p.r,p.cymbal].every((v,i)=>v===expected[i]);
+ });
+}
+// Head center, radii, tilt and optional shell depth. Back-to-front order
+// makes the visible snare and toms take precedence over the kick.
+const photos={
+ 'natural-hoops':{
+  'Kick':[748,606,212,210,0], 'Rack tom':[471,274,123,54,4,127],
+  'Crash L':[295,91,150,46,11], 'Crash R':[1162,100,184,70,-2],
+  'Hi-hat':[154,243,132,39,0], 'Ride':[921,280,295,118,0],
+  'Floor':[1144,478,185,79,1,286], 'Snare':[424,486,175,67,1,118]
+ },
+ 'walnut-jazz':{
+  'Kick':[765,610,221,222,0], 'Rack tom':[491,271,131,54,4,140],
+  'Crash L':[293,89,164,48,11], 'Crash R':[1333,94,201,76,-8],
+  'Hi-hat':[150,267,146,44,0], 'Ride':[969,278,314,126,0],
+  'Floor':[1193,484,202,81,1,296], 'Snare':[433,491,187,72,1,128]
+ }
+};
+function drawPhoto(style){
+ const kit=$('kit');
+ kit.setAttribute('viewBox','0 0 1536 1024');
+ kit.replaceChildren();
+ element(kit,'image',{href:'assets/'+style+'.png',width:1536,height:1024,'pointer-events':'none'})
+ .addEventListener('error',()=>{if($('view').value===style){$('view').value='diagram';draw()}});
+ for(const [id,[x,y,rx,ry,angle,depth]] of Object.entries(photos[style])){
+  const part=config.pads.find(p=>p.id===id);
+  const g=element(kit,'g',{class:'photo-pad',tabindex:0,role:'button','aria-label':id,'aria-pressed':pad===part,transform:'translate('+x+' '+y+')'});
+  element(g,'title',{},id);
+  if(depth)element(g,'path',{fill:'transparent',d:'M-'+rx+' 0H'+rx+'v'+depth+'a'+rx+' '+ry+' 0 0 1 -'+(2*rx)+' 0Z'});
+  if(id==='Kick'||id==='Hi-hat')element(g,'rect',{x:-43,y:id==='Kick'?135:531,width:95,height:216,rx:24,fill:'transparent'});
+  element(g,'ellipse',{class:'surface',rx,ry,transform:'rotate('+angle+')'});
+  const marker=element(g,'g',{class:'marker',transform:'translate(0 '+(id==='Kick'?-81:part.cymbal?ry*.43:0)+')','pointer-events':'none'});
+  element(marker,'circle',{r:17,fill:'#10211dd9',stroke:mint,'stroke-width':3});
+  element(marker,'circle',{r:7,fill:mint});
+  g.onclick=()=>{
+   pad=part;
+   for(const other of kit.querySelectorAll('.photo-pad'))other.setAttribute('aria-pressed',String(other===g));
+   render(false);
+  };
+  g.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();g.onclick()}};
+ }
+}
+$('view').onchange=()=>{
+ try{localStorage.setItem('kitView',$('view').value)}catch{}
+ draw();
+};
 function draw(){
+ if($('view').value!=='diagram'&&matchesPhoto()){drawPhoto($('view').value);return}
+ $('kit').setAttribute('viewBox','0 0 740 460');
  $('kit').innerHTML=`<defs>
  <linearGradient id="chrome" x2=".25" y2="1"><stop stop-color="#edf1f4"/><stop offset=".19" stop-color="#555e63"/><stop offset=".4" stop-color="#e3e9ee"/><stop offset=".61" stop-color="#59656b"/><stop offset=".86" stop-color="#bdc7ce"/><stop offset="1" stop-color="#343b40"/></linearGradient>
  <linearGradient id="shell">
@@ -241,8 +307,9 @@ function draw(){
  }
 }
 const current=()=>config.profiles[$('maps').value];
-function render(){
- draw();const rule=Object.hasOwn(current(),pad.id)?current()[pad.id]:null,b=rule?.blend;
+function render(redraw=true){
+ if(redraw)draw();
+ const rule=Object.hasOwn(current(),pad.id)?current()[pad.id]:null,b=rule?.blend;
  $('pad').textContent=pad.id;$('source').textContent=pad.source+' · Ch '+pad.channel+' · Note '+pad.note+(rule?'':' · Unmapped');
  $('primary').value=rule?.note??pad.note;$('blend').checked=!!b;
  $('three').checked=!!b?.middle;$('middle').value=b?.middle?.note??Math.min(127,pad.note+1);$('at').value=b?.middle?.at??64;
@@ -326,6 +393,12 @@ async function load(){
  for(const n of Object.keys(config.profiles))$('maps').add(new Option(n,n));
  $('maps').value=config.active;
  $('devices').textContent=Object.keys(config.devices).map(n=>(s.connected.includes(n)?'● ':'○ ')+n+(s.connected.includes(n)?'':' (missing)')).join('　　 ');
+ if(matchesPhoto()){
+  try{const saved=localStorage.getItem('kitView');if(saved==='diagram'||Object.hasOwn(photos,saved))$('view').value=saved}catch{}
+ }else{
+  $('view').value='diagram';$('view').disabled=true;
+  $('view').title='Custom kit positions use the diagram';
+ }
  pad=config.pads.find(p=>p.id==='Snare')??config.pads[0];render();
  $('live').textContent=s.failed?'MIDI output error':'● Daemon online';
  setInterval(async()=>{try{

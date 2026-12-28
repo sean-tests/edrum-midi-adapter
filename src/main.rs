@@ -133,6 +133,20 @@ fn reply(req: Request, code: u16, kind: &str, text: impl Into<String>) {
     }
     let _ = req.respond(res);
 }
+fn reply_png(req: Request, png: &'static [u8]) {
+    let res = Response::new(
+        200.into(),
+        vec![
+            Header::from_bytes("Content-Type", "image/png").unwrap(),
+            Header::from_bytes("Cache-Control", "private, max-age=3600").unwrap(),
+            Header::from_bytes("X-Frame-Options", "DENY").unwrap(),
+        ],
+        std::io::Cursor::new(png),
+        Some(png.len()),
+        None,
+    );
+    let _ = req.respond(res);
+}
 fn audition(req: &mut Request, revision: u64, cfg: &Config, live: &Arc<Mutex<Live>>) -> Result<()> {
     use std::io::Read;
     #[derive(serde::Deserialize)]
@@ -262,6 +276,12 @@ fn main() -> Result<()> {
                 "text/html; charset=utf-8",
                 include_str!("ui.html"),
             ),
+            (Method::Get, "/assets/walnut-jazz.png") => {
+                reply_png(req, include_bytes!("../docs/assets/walnut-jazz.png"));
+            }
+            (Method::Get, "/assets/natural-hoops.png") => {
+                reply_png(req, include_bytes!("../docs/assets/natural-hoops.png"));
+            }
             (Method::Get, "/state") => {
                 let state = serde_json::json!({
                     "config":cfg, "connected":connected, "revision":revision,

@@ -2,7 +2,9 @@
 
 A Linux-first Rust daemon that combines multiple drum controllers into one virtual MIDI source. Kit geometry and input notes stay fixed when you change VST maps.
 
-Open the [interactive mockup](docs/kit-preview.html) locally to explore the snare and ride. This preview sends no MIDI and resets on reload.
+Open the [interactive mockup](docs/kit-preview.html) locally to explore the snare and ride. Keep the adjacent `docs/assets` directory with the HTML file. The preview sends no MIDI and resets map edits on reload.
+
+Use **Throne view** to switch between Natural hoops, Walnut jazz and the diagram. Click a drum head, shell or cymbal to select its mapping. Both photographic views use the supplied eight-piece layout. Changing pad IDs, positions, sizes or types in YAML automatically switches to the diagram so you see your own arrangement. Switching artwork leaves the active MIDI map unchanged.
 
 ## Linux setup
 
