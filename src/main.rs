@@ -279,8 +279,11 @@ fn main() -> Result<()> {
             (Method::Get, "/assets/walnut-jazz.png") => {
                 reply_png(req, include_bytes!("../docs/assets/walnut-jazz.png"));
             }
-            (Method::Get, "/assets/natural-hoops.png") => {
-                reply_png(req, include_bytes!("../docs/assets/natural-hoops.png"));
+            (Method::Get, "/assets/natural-hoops-straight.png") => {
+                reply_png(
+                    req,
+                    include_bytes!("../docs/assets/natural-hoops-straight.png"),
+                );
             }
             (Method::Get, "/state") => {
                 let state = serde_json::json!({

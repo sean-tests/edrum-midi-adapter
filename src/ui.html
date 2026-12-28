@@ -81,7 +81,7 @@ const photos={
  'natural-hoops':{
   'Kick':[748,606,212,210,0], 'Rack tom':[471,274,123,54,4,127],
   'Crash L':[295,91,150,46,11], 'Crash R':[1162,100,184,70,-2],
-  'Hi-hat':[154,243,132,39,0], 'Ride':[921,280,295,118,0],
+  'Hi-hat':[154,243,132,39,0], 'Ride':[916,280,290,118,0],
   'Floor':[1144,478,185,79,1,286], 'Snare':[424,486,175,67,1,118]
  },
  'walnut-jazz':{
@@ -95,7 +95,7 @@ function drawPhoto(style){
  const kit=$('kit');
  kit.setAttribute('viewBox','0 0 1536 1024');
  kit.replaceChildren();
- element(kit,'image',{href:'assets/'+style+'.png',width:1536,height:1024,'pointer-events':'none'})
+ element(kit,'image',{href:'assets/'+(style==='natural-hoops'?'natural-hoops-straight':style)+'.png',width:1536,height:1024,'pointer-events':'none'})
  .addEventListener('error',()=>{if($('view').value===style){$('view').value='diagram';draw()}});
  for(const [id,[x,y,rx,ry,angle,depth]] of Object.entries(photos[style])){
   const part=config.pads.find(p=>p.id===id);
