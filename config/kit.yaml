@@ -1,4 +1,6 @@
 active: SD3 example
+# Enable for modules with additional articulations or VST-side positional maps.
+passthrough: false
 devices:
   DruML A: DruML S1-14-REPLACE_A
   DruML B: DruML S1-14-REPLACE_B

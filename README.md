@@ -28,7 +28,11 @@ Each device selector must match exactly one input by substring. Missing or ambig
 
 ## Mapping
 
-Each pad has a unique source, one-based channel and input note combination. Its center uses x and y in a 740 × 460 throne view. Radius r controls size. A profile assigns each pad a primary output note and an optional second note. Omitted pads are silent.
+Each pad has a unique source, one-based channel and input note combination. Its center uses x and y in a 740 × 460 throne view. Radius r controls size. A profile assigns each pad a primary output note and an optional second note. A declared pad omitted from a profile is silent.
+
+The optional top-level setting `passthrough: true` lets unassigned notes from configured inputs reach the host. Use it when a module sends different notes for the head, rim and edge or when the VST already has a custom drum map. Assigned hits still use their profile rules exactly once. Set a rule’s output to the incoming note to keep the host’s existing mapping. Leave passthrough off for a strict allowlist. Existing files default to off.
+
+With passthrough on, CC 0–119 (including the hi-hat pedal and position controllers) are forwarded and still available for local blends. Polyphonic pressure follows the active notes of a mapped strike, even when its position changes. Unassigned notes pass pressure through directly. A mapped choke arriving after note-off is ignored. Channel pressure, channel mode messages (CC 120–127), SysEx and clock are filtered.
 
 ```yaml
 Snare: {note: 38, blend: {cc: 16, start: 60, end: 127, note: 40}}
@@ -43,6 +47,6 @@ On release, the engine uses the notes actually triggered. Changing maps releases
 
 Linux uses ALSA through midir. The Unix virtual output path also targets CoreMIDI on macOS. The Windows branch expects an existing loopback port named by EDRUM_OUTPUT. Neither platform has been built or tested here. Native Windows virtual-device creation remains open.
 
-This prototype routes mapped notes and consumes controller values for blending. Pedal CC passthrough, aftertouch chokes, automatic reconnection and latency measurements remain open. The MIDI callbacks share a mutex for output ordering. The control thread prepares replacement maps and writes YAML outside that lock.
+Automatic reconnection and latency measurements remain open. The MIDI callbacks share a mutex for output ordering. The control thread prepares replacement maps and writes YAML outside that lock.
 
 Run `cargo test --locked` for behavioral regressions.

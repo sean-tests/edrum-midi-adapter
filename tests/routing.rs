@@ -2,6 +2,7 @@ use edrum_midi_adapter::{Blend, Config, Curve, Engine, Middle, Pad, Rule};
 
 fn config() -> Config {
     Config {
+        passthrough: false,
         devices: [
             ("kit".to_owned(), "Kit Input".to_owned()),
             ("aux".to_owned(), "Aux Input".to_owned()),
@@ -79,6 +80,107 @@ fn released_notes(mut events: Vec<[u8; 3]>) -> Vec<u8> {
             event[1]
         })
         .collect()
+}
+
+#[test]
+fn passthrough_respects_mapped_and_muted_pads_and_forwards_expression() {
+    let mut config = config();
+    config.passthrough = true;
+    config.profiles.get_mut("practice").unwrap().remove("aux");
+    let mut engine = Engine::new(&config).unwrap();
+
+    for message in [[0xb9, 4, 127], [0xb9, 11, 83], [0xa9, 52, 73]] {
+        assert_eq!(process(&mut engine, "kit", &message), [message]);
+        assert!(process(&mut engine, "unknown", &message).is_empty());
+    }
+
+    assert_eq!(
+        process(&mut engine, "kit", &[0x99, 51, 103]),
+        [[0x99, 61, 103]]
+    );
+    assert_eq!(
+        released_notes(process(&mut engine, "kit", &[0x89, 51, 15])),
+        [61]
+    );
+    for message in [[0x99, 51, 103], [0x89, 51, 15]] {
+        assert!(process(&mut engine, "aux", &message).is_empty());
+        assert!(process(&mut engine, "unknown", &message).is_empty());
+    }
+    assert_eq!(
+        process(&mut engine, "kit", &[0x98, 51, 103]),
+        [[0x98, 51, 103]]
+    );
+}
+
+#[test]
+fn choke_follows_original_mapped_strike_and_leaves_unmapped_pressure_raw() {
+    let mut config = config();
+    config.passthrough = true;
+    config.profiles.get_mut("practice").unwrap().remove("aux");
+    let mut engine = Engine::new(&config).unwrap();
+    let choke = [0xa9, 51, 96];
+
+    assert!(process(&mut engine, "kit", &choke).is_empty());
+    process(&mut engine, "kit", &[0xb9, 4, 60]);
+    let mut hits = process(&mut engine, "kit", &[0x99, 51, 100]);
+    hits.sort_by_key(|event| event[1]);
+    assert_eq!(hits, [[0x99, 60, 50], [0x99, 61, 50]]);
+
+    process(&mut engine, "kit", &[0xb9, 4, 0]);
+    let mut mapped_choke = process(&mut engine, "kit", &choke);
+    mapped_choke.sort_by_key(|event| event[1]);
+    assert_eq!(mapped_choke, [[0xa9, 60, 96], [0xa9, 61, 96]]);
+    assert!(process(&mut engine, "aux", &choke).is_empty());
+    assert_eq!(
+        process(&mut engine, "kit", &[0xa9, 52, 96]),
+        [[0xa9, 52, 96]]
+    );
+
+    assert_eq!(
+        released_notes(process(&mut engine, "kit", &[0x89, 51, 0])),
+        [60, 61]
+    );
+    assert!(process(&mut engine, "kit", &choke).is_empty());
+}
+
+#[test]
+fn passthrough_notes_share_output_owners_and_are_released_on_flush() {
+    let mut config = config();
+    config.passthrough = true;
+    let mut engine = Engine::new(&config).unwrap();
+
+    assert_eq!(
+        process(&mut engine, "kit", &[0x99, 60, 96]),
+        [[0x99, 60, 96]]
+    );
+    assert_eq!(
+        process(&mut engine, "aux", &[0x99, 51, 77]),
+        [[0x99, 60, 77]]
+    );
+    assert!(process(&mut engine, "kit", &[0x99, 60, 0]).is_empty());
+    assert_eq!(
+        released_notes(process(&mut engine, "aux", &[0x89, 51, 0])),
+        [60, 60]
+    );
+
+    assert_eq!(
+        process(&mut engine, "aux", &[0x99, 52, 95]),
+        [[0x99, 52, 95]]
+    );
+    let mut flushed = Vec::new();
+    engine.flush(|event| flushed.push(event));
+    assert_eq!(released_notes(flushed), [52]);
+    engine.flush(|event| panic!("second flush emitted {event:?}"));
+}
+
+#[test]
+fn legacy_config_defaults_to_filtered_routing() {
+    let mut serialized = serde_json::to_value(config()).unwrap();
+    serialized.as_object_mut().unwrap().remove("passthrough");
+    let config: Config = serde_json::from_value(serialized).unwrap();
+    assert!(!config.passthrough);
+    let mut engine = Engine::new(&config).unwrap();
+    assert!(process(&mut engine, "kit", &[0x99, 52, 96]).is_empty());
 }
 
 #[test]

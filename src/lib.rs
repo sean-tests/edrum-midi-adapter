@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub passthrough: bool,
     pub devices: BTreeMap<String, String>,
     pub pads: Vec<Pad>,
     pub profiles: BTreeMap<String, BTreeMap<String, Rule>>,
@@ -193,8 +195,9 @@ const VALUES: usize = 128;
 const MAX_PENDING_NOTE_ONS: u8 = 32;
 
 struct InputChannel {
-    pads: BTreeMap<u8, Route>,
+    pads: BTreeMap<u8, Option<Route>>,
     cc: [u8; VALUES],
+    passthrough_notes: [Sounding; VALUES],
 }
 
 struct Route {
@@ -202,7 +205,7 @@ struct Route {
     sounding: Sounding,
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Sounding([Option<u8>; 2]);
 
 impl Sounding {
@@ -230,7 +233,7 @@ impl Sounding {
 
     fn stop(
         &mut self,
-        channel: u8,
+        status: u8,
         outputs: &mut [OutputNote; VALUES],
         velocity: u8,
         send: &mut impl FnMut([u8; 3]),
@@ -239,7 +242,7 @@ impl Sounding {
             let output = &mut outputs[usize::from(note)];
             output.owners -= 1;
             if output.owners == 0 {
-                output.release([0x80 | channel, note, velocity], send);
+                output.release([status, note, velocity], send);
             }
         }
     }
@@ -264,6 +267,7 @@ pub struct Engine {
     sources: BTreeMap<String, [InputChannel; CHANNELS]>,
     outputs: [[OutputNote; VALUES]; CHANNELS],
     audition: Option<(u8, Sounding)>,
+    passthrough: bool,
 }
 
 impl Engine {
@@ -278,29 +282,26 @@ impl Engine {
                     std::array::from_fn(|_| InputChannel {
                         pads: BTreeMap::new(),
                         cc: [0; VALUES],
+                        passthrough_notes: [Sounding::default(); VALUES],
                     }),
                 )
             })
             .collect();
         let rules = &config.profiles[&config.active];
         for pad in &config.pads {
-            if let Some(rule) = rules.get(&pad.id) {
-                sources.get_mut(&pad.source).expect("validated device")
-                    [usize::from(pad.channel - 1)]
+            let route = rules.get(&pad.id).map(|rule| Route {
+                rule: rule.clone(),
+                sounding: Sounding::default(),
+            });
+            sources.get_mut(&pad.source).expect("validated device")[usize::from(pad.channel - 1)]
                 .pads
-                .insert(
-                    pad.note,
-                    Route {
-                        rule: rule.clone(),
-                        sounding: Sounding::default(),
-                    },
-                );
-            }
+                .insert(pad.note, route);
         }
         Ok(Self {
             sources,
             outputs: [[OutputNote::default(); VALUES]; CHANNELS],
             audition: None,
+            passthrough: config.passthrough,
         })
     }
 
@@ -325,31 +326,54 @@ impl Engine {
         };
         let input = &mut channels[usize::from(channel)];
         match status & 0xf0 {
-            0xb0 => input.cc[usize::from(key)] = value,
+            0xb0 => {
+                input.cc[usize::from(key)] = value;
+                if self.passthrough && key < 120 {
+                    send([status, key, value]);
+                }
+            }
+            0xa0 if self.passthrough => match input.pads.get(&key) {
+                Some(Some(route)) => {
+                    for note in route.sounding.0.into_iter().flatten() {
+                        send([status, note, value]);
+                    }
+                }
+                Some(None) => {}
+                None => send([status, key, value]),
+            },
             0x80 | 0x90 => {
-                let Some(route) = input.pads.get_mut(&key) else {
-                    return;
-                };
                 let outputs = &mut self.outputs[usize::from(channel)];
                 let release_velocity = if status & 0xf0 == 0x80 { value } else { 0 };
-                route
-                    .sounding
-                    .stop(channel, outputs, release_velocity, &mut send);
-                if status & 0xf0 != 0x90 || value == 0 {
-                    return;
+                let strike = status & 0xf0 == 0x90 && value != 0;
+                match input.pads.get_mut(&key) {
+                    Some(Some(route)) => {
+                        route
+                            .sounding
+                            .stop(0x80 | channel, outputs, release_velocity, &mut send);
+                        if strike {
+                            let cc_value = route
+                                .rule
+                                .blend
+                                .as_ref()
+                                .map_or(0, |blend| input.cc[usize::from(blend.cc)]);
+                            route.sounding.start(
+                                channel,
+                                outputs,
+                                route.rule.hits(cc_value, value),
+                                &mut send,
+                            );
+                        }
+                    }
+                    None if self.passthrough => {
+                        let sounding = &mut input.passthrough_notes[usize::from(key)];
+                        let release_status = if strike { 0x80 | channel } else { status };
+                        sounding.stop(release_status, outputs, release_velocity, &mut send);
+                        if strike {
+                            sounding.start(channel, outputs, [(key, value), (0, 0)], &mut send);
+                        }
+                    }
+                    _ => {}
                 }
-
-                let cc_value = route
-                    .rule
-                    .blend
-                    .as_ref()
-                    .map_or(0, |blend| input.cc[usize::from(blend.cc)]);
-                route.sounding.start(
-                    channel,
-                    outputs,
-                    route.rule.hits(cc_value, value),
-                    &mut send,
-                );
             }
             _ => {}
         }
@@ -386,7 +410,7 @@ impl Engine {
     pub fn end_audition(&mut self, mut send: impl FnMut([u8; 3])) {
         if let Some((channel, mut sounding)) = self.audition.take() {
             sounding.stop(
-                channel,
+                0x80 | channel,
                 &mut self.outputs[usize::from(channel)],
                 0,
                 &mut send,
@@ -403,9 +427,10 @@ impl Engine {
         }
         for channels in self.sources.values_mut() {
             for input in channels {
-                for route in input.pads.values_mut() {
+                for route in input.pads.values_mut().flatten() {
                     route.sounding = Sounding::default();
                 }
+                input.passthrough_notes.fill(Sounding::default());
             }
         }
         self.audition = None;
